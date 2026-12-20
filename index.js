@@ -30,6 +30,7 @@ import { scanPacks, resolvePackFile, MANIFEST_FILE } from './lib/packs.js';
 import { createImporter, IMPORT_MAX } from './lib/pack-import.js';
 import { createDesktopBridge } from './lib/desktop-bridge.js';
 import { createChatService } from './lib/chat-service.js';
+import { createSharedPrefsStore } from './lib/shared-prefs.js';
 
 /** Cordis 插件名（loader 诊断用）。 */
 export const name = 'dsh-coopanion-pet';
@@ -308,7 +309,11 @@ export async function apply(ctx) {
   /* ---------- 41/42：形象包 ----------
      包放在 DSH home 下（不是插件包里）——插件包升级时不该丢掉用户装的形象。
      内置的两个（whale / coo）在 assets/ 下，不占这个目录。 */
-  const PACK_DIR = path.join(process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh'), 'coopanion-pet-packs');
+  const DSH_HOME = process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh');
+  const PACK_DIR = path.join(DSH_HOME, 'coopanion-pet-packs');
+  /** 双端共享偏好的落盘文件：DSH 页面与独立窗口都读写这一份。 */
+  const PREFS_FILE = path.join(DSH_HOME, 'coopanion-pet-prefs.json');
+  const sharedPrefs = createSharedPrefsStore({ file: PREFS_FILE, logger: ctx.logger });
   /** 内置形象 id：不许被导入的包覆盖（与上游一致）。 */
   const BUILTIN_FIGURES = ['whale', 'coo'];
   const importer = createImporter({ packDir: PACK_DIR, builtins: BUILTIN_FIGURES });
@@ -406,6 +411,7 @@ export async function apply(ctx) {
     const desktop = createDesktopBridge({
       channel,
       report: (payload) => handleReport(payload),
+      getPrefs: () => sharedPrefs.get(),
       logger: ctx.logger,
       pluginDir: HERE,
       // 聊天面板的三个端点由 bridge 直接实现（背后是 DSH 的会话服务）
@@ -705,6 +711,11 @@ export async function apply(ctx) {
         lastSent = '';
         // 连上先给一份当前状态，免得等下一次变化
         try { res.write(`data: ${JSON.stringify({ type: 'status', ...tracker.snapshot() })}\n\n`); } catch (error) { /* 立刻断了就算了 */ }
+        // 共享偏好：新连上的页面立刻拿到宿主持有的同一份配置
+        try {
+          const prefs = sharedPrefs.get();
+          res.write(`data: ${JSON.stringify({ type: 'prefs', prefs, exists: prefs !== null })}\n\n`);
+        } catch (error) { /* 立刻断了就算了 */ }
         /**
          * **对话栈也要补发**：`pushLine` 只在有新消息时推送，而页面刷新后
          * 是新连接——不补这一份的话，对话栈一直空着，直到下一条消息才出现，
@@ -790,6 +801,11 @@ export async function apply(ctx) {
       } else if (body.kind === 'desktop-stop') {
         // 设置面板点了「关闭」：停掉 bridge（它会连带杀掉 Electron 进程树）
         if (desktopBridge) await desktopBridge.stop();
+      } else if (body.kind === 'prefs') {
+        // 双端共享偏好：DSH 页面与独立窗口写同一份，宿主落盘并广播给所有页面
+        const next = sharedPrefs.set(body.prefs);
+        if (!next) return { ok: false, code: 400, message: 'bad-prefs' };
+        channel.push({ type: 'prefs', prefs: next, exists: true });
       } else if (body.kind === 'answer') {
         // 用户回答了一个提问：作为一条新消息送回会话，让 Agent 接着做。
         const text = typeof body.text === 'string' ? body.text.slice(0, 500) : '';
@@ -824,6 +840,8 @@ export async function apply(ctx) {
           res.end(JSON.stringify({
             ok: true,
             cua: { level: cuaPolicy.state.level, grantMinutes: cuaPolicy.state.grantMinutes, granted: cuaPolicy.state.granted === true },
+            // 共享偏好：页面启动时先读一次，即使桌宠被隐藏也能拿到最新配置
+            prefs: sharedPrefs.get(),
             // 独立窗口的状态：设置面板与验证脚本读它
             desktop: desktopBridge ? { ...desktopStatus, ...desktopBridge.state } : desktopStatus,
           }));

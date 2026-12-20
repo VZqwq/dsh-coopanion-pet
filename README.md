@@ -584,7 +584,7 @@ npm run test:e2e  # 真浏览器（Edge headless）跑上表 5 个用例，约 4
 
 ## 配置
 
-偏好写在 `localStorage` 的 `dsh-coopanion-pet:prefs`（JSON）。右键菜单与装扮面板改的设置即时生效并落盘：
+偏好由宿主保存到 DSH home 下的 `coopanion-pet-prefs.json`，DSH 页面与独立窗口读写同一份并实时同步；首次升级时用页面现有的 `localStorage` 配置播种。页面内的 `localStorage`（`dsh-coopanion-pet:prefs`）只作本地缓存。右键菜单与装扮面板改的设置即时生效并落盘：
 
 ```json
 { "enabled": true, "sizeIndex": 1, "roamIndex": 0, "sound": true,

@@ -209,13 +209,66 @@ window.__ModuleLoader__.load({
       return `${lang}|${enabled}`;
     }
 
-    function writePrefs(patch) {
-      const next = { ...readPrefs(), ...patch };
+    let prefsPostTimer = null;
+    let sharedPrefsSeeded = false;
+
+    function writeLocalPrefs(next) {
       try {
         window.localStorage.setItem(PREFS_KEY, JSON.stringify(next));
       } catch (error) {
         /* 存不下就算了，本次会话内仍然生效。 */
       }
+    }
+
+    /** 把一份偏好上报给宿主（双端共享）；短去抖，避免设置面板连续改动刷请求。 */
+    function postSharedPrefs(next) {
+      try {
+        if (prefsPostTimer) clearTimeout(prefsPostTimer);
+        prefsPostTimer = setTimeout(() => {
+          prefsPostTimer = null;
+          fetch(REPORT, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ kind: 'prefs', prefs: next }),
+          }).catch(() => {});
+        }, 40);
+      } catch (error) {
+        /* 上报失败不影响本地使用 */
+      }
+    }
+
+    /** 把宿主持有的共享偏好应用到本页（不反向上报，避免循环）。 */
+    function applySharedPrefs(incoming) {
+      if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return false;
+      const next = { ...readPrefs(), ...incoming };
+      writeLocalPrefs(next);
+      try { window.__dshCoopanionPet?.syncPrefs?.(); } catch (error) { /* 桌宠还没挂起来 */ }
+      try { window.dispatchEvent(new CustomEvent('dsh-coopanion-pet:prefs')); } catch (error) { /* 旧环境没有 CustomEvent */ }
+      return true;
+    }
+
+    /** 首次启动时从宿主读共享偏好；宿主还没写过就用本页本地偏好播种。 */
+    async function refreshSharedPrefs() {
+      try {
+        const res = await fetch(REPORT);
+        if (!res.ok) return;
+        const body = await res.json();
+        if (body?.prefs && typeof body.prefs === 'object') {
+          sharedPrefsSeeded = true;
+          applySharedPrefs(body.prefs);
+        } else if (!sharedPrefsSeeded) {
+          sharedPrefsSeeded = true;
+          postSharedPrefs(readPrefs());
+        }
+      } catch (error) {
+        /* 连不上宿主时继续用本地偏好 */
+      }
+    }
+
+    function writePrefs(patch) {
+      const next = { ...readPrefs(), ...patch };
+      writeLocalPrefs(next);
+      postSharedPrefs(next);
       return next;
     }
 
@@ -224,6 +277,7 @@ window.__ModuleLoader__.load({
     /** 加载渲染内核、形象包、气泡、音效与操作界面，接指针，驱动帧循环。 */
     async function startPet(initialPrefs) {
       const prefs = { ...initialPrefs };
+      refreshSharedPrefs().catch(() => {});
 
       /**
        * 从 `localStorage` 同步设置面板改过的偏好。
@@ -1611,6 +1665,16 @@ window.__ModuleLoader__.load({
           try { frame = JSON.parse(e.data); } catch (error) { return; }
           if (!frame || typeof frame !== 'object') return;
 
+          if (frame.type === 'prefs') {
+            if (frame.prefs && typeof frame.prefs === 'object') {
+              sharedPrefsSeeded = true;
+              applySharedPrefs(frame.prefs);
+            } else if (frame.exists === false && !sharedPrefsSeeded) {
+              sharedPrefsSeeded = true;
+              postSharedPrefs(readPrefs());
+            }
+            return;
+          }
           if (frame.type === 'command' && typeof frame.id === 'string') {
             commandQueue = commandQueue.then(async () => {
               let result;
@@ -1992,6 +2056,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
+        refreshSharedPrefs().catch(() => {});
         ctx.effect(() => {
           const el = document.createElement('style');
           el.setAttribute(STYLE_ATTR, 'css');

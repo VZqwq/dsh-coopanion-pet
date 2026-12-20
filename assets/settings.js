@@ -465,6 +465,12 @@ export function createSettingsSection(React, prefs) {
      * localStorage 里那份可能过时（例如宿主重启后回到默认值）。
      */
     React.useEffect(() => { refreshCua(); }, []);
+    // 另一端的桌宠改了共享偏好时，宿主会广播过来；设置面板跟着刷新
+    React.useEffect(() => {
+      const onPrefs = () => bump();
+      window.addEventListener('dsh-coopanion-pet:prefs', onPrefs);
+      return () => window.removeEventListener('dsh-coopanion-pet:prefs', onPrefs);
+    }, []);
 
     const set = (patch) => {
       prefs.write(patch);
