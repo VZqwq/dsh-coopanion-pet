@@ -425,6 +425,17 @@ export async function apply(ctx) {
     desktopBridge = desktop;
     wctx.effect(() => { desktop.stop().catch(() => {}); }, 'dsh-coopanion-pet: 独立窗口');
 
+    // 启动时按共享偏好自动拉起独立窗口（不依赖页面是否显示桌宠）
+    const bootPrefs = sharedPrefs.get();
+    if (bootPrefs && bootPrefs.desktopEnabled === true) {
+      desktop.start({
+        electronPath: String(bootPrefs.desktopElectron ?? '') || process.env.DSH_COOPANION_ELECTRON,
+        hotkey: String(bootPrefs.desktopHotkey ?? 'Alt+Space'),
+      }).then((r) => {
+        if (!r?.ok) ctx.logger?.warn?.('dsh-coopanion-pet: 启动时拉起独立窗口失败：' + (r?.reason ?? 'unknown'));
+      }).catch(() => {});
+    }
+
     /* ---------- 1. 静态资源 ---------- */
 
     const disposeAssets = webServer.register({
@@ -805,7 +816,17 @@ export async function apply(ctx) {
         // 双端共享偏好：DSH 页面与独立窗口写同一份，宿主落盘并广播给所有页面
         const next = sharedPrefs.set(body.prefs);
         if (!next) return { ok: false, code: 400, message: 'bad-prefs' };
+        if (next.desktopEnabled !== undefined) desktopPrefs.enabled = next.desktopEnabled === true;
+        if (next.desktopHotkey !== undefined) desktopPrefs.hotkey = String(next.desktopHotkey ?? 'Alt+Space').slice(0, 60);
+        if (next.desktopElectron !== undefined) desktopPrefs.electron = String(next.desktopElectron ?? '').slice(0, 500);
         channel.push({ type: 'prefs', prefs: next, exists: true });
+        if (desktopBridge && desktopPrefs.enabled && !desktopBridge.state.running) {
+          const r = await desktopBridge.start({
+            electronPath: desktopPrefs.electron || process.env.DSH_COOPANION_ELECTRON,
+            hotkey: desktopPrefs.hotkey,
+          });
+          if (!r?.ok) ctx.logger?.warn?.('dsh-coopanion-pet: 独立窗口没能启动：' + (r?.reason ?? 'unknown'));
+        }
       } else if (body.kind === 'answer') {
         // 用户回答了一个提问：作为一条新消息送回会话，让 Agent 接着做。
         const text = typeof body.text === 'string' ? body.text.slice(0, 500) : '';
